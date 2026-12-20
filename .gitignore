@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+catalog/
+results/
+data/raw/*.csv
+data/raw/*.parquet
+data/raw/**
+!data/raw/.gitkeep
+.pytest_cache/
+NautilusTrader_Reference.pdf
