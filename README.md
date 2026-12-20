@@ -71,4 +71,3 @@ uv run python backtests/run_pair_short_okx.py --pair SOXL   # TQQQ, SKUU 도 같
 uv run pytest tests/test_pair_short.py -v
 ```
 
-이 저장소는 개인 연구용 백테스트이며 투자 권유가 아닙니다.
