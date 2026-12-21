@@ -1,4 +1,4 @@
-# OKX 주식 무기한 선물 페어 숏 백테스트 (NautilusTrader)
+# Pair-Short Backtest on OKX Equity Perpetuals (NautilusTrader)
 
 레버리지 롱 ETF와 인버스 ETF를 추종하는 **OKX 무기한 선물을 둘 다 숏**으로 들고,
 **5일(120시간)마다** 두 숏의 금액을 `현재 자본 ÷ 2`로 다시 맞추는 전략입니다.
