@@ -53,6 +53,35 @@
 | 비용 | taker 수수료 0.05% + 슬리피지 0.05% |
 | 체결 | 리밸런싱 시각의 봉 종가 |
 
+## 페이퍼 트레이딩 (진행 중)
+
+백테스트 가정(체결가, 슬리피지, 펀딩비)이 실제 시장에서도 맞는지 확인하려고,
+**같은 전략 코드로 OKX 실시간 시세 위에서 모의 운용**하고 있습니다. 실제 주문은 나가지 않습니다.
+
+- 시작: 2026-12-24 06:15 UTC, 세 페어 각각 10,000 USDT
+- 운용 기간이 쌓이면 같은 기간을 백테스트로 다시 돌려 체결가·펀딩비·자본을 비교하고, 결과를 여기에 추가합니다.
+
+| 항목 | 백테스트 | 페이퍼 트레이딩 |
+|---|---|---|
+| 전략 코드 | `PairShort` | 같은 클래스 (기록·펀딩비 계산만 추가한 하위 클래스) |
+| 설정 | 자본, 비율, 간격, 수수료 | 백테스트 설정을 그대로 사용 |
+| 데이터 | OKX 과거 5분봉 + 확정 펀딩비 | OKX 실시간 5분봉 + 호가 + 펀딩비 |
+| 체결 | 봉 종가 + 슬리피지 0.05% 가정 | Nautilus Sandbox, 실시간 호가로 체결 (숏 진입 bid, 되사기 ask). 슬리피지 가정 없음 |
+| 펀딩비 | 엔진이 정산 | Sandbox는 펀딩비를 정산하지 않음 (v2.0.0rc11) → 실시간 펀딩비로 직접 계산해 자본에 반영 |
+| 첫 진입 | 2026-09-16 00:30 UTC | 실행 직후 첫 5분봉, 그 뒤 120시간마다 |
+
+- 서버(Ubuntu)에서 페어마다 systemd 서비스로 돌고, 결과는 브라우저 대시보드(요약 표 + Nautilus tearsheet)로 확인합니다.
+- Sandbox는 재시작하면 포지션이 사라지므로, 재시작할 때마다 새 결과 폴더에서 처음부터 다시 시작합니다.
+
+| 결과 파일 (`results/paper_pair_short_<페어>_<시작 시각>/`) | 내용 |
+|---|---|
+| `equity_5m.csv` | 5분마다 자본 (잔고 + 미실현 손익 + 누적 펀딩비) |
+| `rebalances.csv` | 리밸런싱마다 시각, 자본, 가격, 수량, 그때의 bid/ask |
+| `fills.csv` | 체결 내역 + 체결 순간의 bid/ask, mid 대비 비용 |
+| `funding_settlements.csv` | 정산 시각마다 직접 계산한 펀딩비 |
+| `funding_live.csv` | OKX에서 받은 실시간 펀딩비 |
+| `run_info.json` | 실행 설정, 첫 진입 기준 시각 |
+
 ## 코드
 
 ```
@@ -60,8 +89,12 @@ src/quant/strategies/pair_short.py   전략
 src/quant/data.py                    경로 상수 등 데이터 도구
 src/quant/report.py                  Nautilus 기본 결과 저장
 scripts/download_okx_pairs.py        OKX 상품 정보 + 5분봉 + 펀딩비 -> Nautilus catalog
+scripts/archive_okx_funding.py       OKX 펀딩비 이력 누적 저장 (OKX는 최근 약 3개월만 제공)
 backtests/run_pair_short_okx.py      페어 하나씩 백테스트 실행 + 손익 분해 + 그래프
 tests/test_pair_short.py             전략 동작 테스트
+live/paper_pair_short_okx.py         페이퍼 트레이딩 (OKX 실시간 데이터 + Nautilus Sandbox 체결)
+live/dashboard.py                    페이퍼 트레이딩 대시보드 (요약 표 + tearsheet, HTTP 비밀번호)
+deploy/                              서버 설치 스크립트, systemd 서비스 (페이퍼 3개, 대시보드, 펀딩비 수집)
 ```
 
 ```bash
@@ -69,5 +102,12 @@ uv sync
 uv run python scripts/download_okx_pairs.py
 uv run python backtests/run_pair_short_okx.py --pair SOXL   # TQQQ, SKUU 도 같은 방식
 uv run pytest tests/test_pair_short.py -v
+
+# 페이퍼 트레이딩 (Ctrl+C 로 종료) + 대시보드 (http://localhost:8080)
+uv run python live/paper_pair_short_okx.py --pair SOXL
+DASHBOARD_PASSWORD=<8자 이상> uv run python live/dashboard.py
+
+# Ubuntu 서버에 설치 (systemd 서비스 등록, 이미 돌고 있는 페이퍼는 재시작하지 않음)
+bash deploy/setup_server.sh
 ```
 
