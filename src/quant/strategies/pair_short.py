@@ -24,7 +24,8 @@ class PairShortConfig(StrategyConfig):
         leg_b: InstrumentId,            # 예: SOXS-USDT-SWAP.OKX (인버스 상품)
         bar_type_a: BarType,            # leg_a 의 5분봉
         bar_type_b: BarType,            # leg_b 의 5분봉
-        start_time: datetime,           # 첫 진입 시각 (UTC). 이후 interval 마다 리밸런싱
+        start_time: datetime | None,    # 첫 진입 시각 (UTC). 이후 interval 마다 리밸런싱
+                                        # None = 전략이 시작되는 순간 (실시간 '실행 즉시 진입')
         interval: timedelta = timedelta(days=5),
         leg_fraction: Decimal = Decimal("0.5"),   # 종목당 숏 금액 = 자본 x 이 비율
         **_kwargs,
@@ -49,6 +50,7 @@ class PairShort(Strategy):
         super().__init__(config)
         self.last_price: dict[InstrumentId, Price] = {}   # 종목별 마지막 가격 (파트 3)
         self.rebalances: list[dict] = []                  # 리밸런싱 기록 (분석·테스트용)
+        self.pending_rebalance = False                    # 가격이 없어 미룬 리밸런싱이 있는지 (파트 4)
 
     def on_start(self) -> None:
         # 1) 두 상품 정보를 엔진에서 꺼내 둔다 (가격·수량 단위를 맞출 때 필요)
@@ -67,10 +69,11 @@ class PairShort(Strategy):
 
         # 3) 리밸런싱 타이머: start_time 에 한 번 울리고, 그 뒤 interval 마다 울린다
         #    (주식 거래일과 상관없이 달력 시간 기준. 주말에도 울린다)
+        self.first_entry_time = self.config.start_time or self.clock.utc_now()
         self.clock.set_timer(
             name=REBALANCE_TIMER,
             interval=self.config.interval,
-            start_time=self.config.start_time,
+            start_time=self.first_entry_time,
             callback=self.on_rebalance_timer,
             fire_immediately=True,   # start_time 에 바로 첫 진입 (없으면 start_time + 5일에 첫 진입)
         )
@@ -79,6 +82,14 @@ class PairShort(Strategy):
     def on_bar(self, bar: Bar) -> None:
         # 봉이 끝날 때마다 그 종목의 종가를 기억해 둔다 (리밸런싱 때 '현재가'로 씀)
         self.last_price[bar.bar_type.instrument_id] = bar.close
+        # 리밸런싱 시각에 가격이 없어 미뤄 둔 것이 있으면, 두 종목 가격이 다 생긴 지금 실행한다
+        # (실시간: 노드를 켜자마자 타이머가 울리지만 첫 5분봉은 몇 분 뒤에 온다)
+        if self.pending_rebalance and self.has_prices():
+            self.pending_rebalance = False
+            self.rebalance(self.clock.timestamp_ns())
+
+    def has_prices(self) -> bool:
+        return all(iid in self.last_price for iid in (self.config.leg_a, self.config.leg_b))
 
     def signed_qty(self, iid: InstrumentId) -> float:
         """현재 포지션 수량. 숏이면 음수 (예: -100.0), 없으면 0."""
@@ -97,14 +108,18 @@ class PairShort(Strategy):
 
     # ============================ 파트 4: 리밸런싱 ============================
     def on_rebalance_timer(self, event) -> None:
-        legs = (self.config.leg_a, self.config.leg_b)
-        if any(iid not in self.last_price for iid in legs):
-            self.log.warning("가격이 아직 없어 이번 리밸런싱을 건너뜀")
+        if not self.has_prices():
+            # 건너뛰면 다음 리밸런싱까지 5일을 기다리게 되므로, 두 종목 가격이 다 들어오는 첫 봉에서 실행한다
+            self.log.warning("가격이 아직 없어 리밸런싱을 첫 봉까지 미룸")
+            self.pending_rebalance = True
             return
+        self.rebalance(event.ts_event)
 
+    def rebalance(self, ts: int) -> None:
+        legs = (self.config.leg_a, self.config.leg_b)
         equity = self.equity()
         target_notional = equity * float(self.config.leg_fraction)   # 종목당 숏 금액
-        record = {"ts": event.ts_event, "equity": equity, "target_notional": target_notional}
+        record = {"ts": ts, "equity": equity, "target_notional": target_notional}
 
         for iid in legs:
             inst = self.inst[iid]

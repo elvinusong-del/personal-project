@@ -150,6 +150,75 @@ def test_funding_is_received(run):
     assert at_0800 - at_entry == pytest.approx(2 * 5_000 * 0.0001, rel=0.05)
 
 
+def test_no_skipped_rebalance_in_normal_run(run):
+    """가격이 있는 정상 실행에서는 미룬 리밸런싱이 남지 않는다."""
+    strat, *_ = run
+    assert strat.pending_rebalance is False
+
+
+def test_rebalance_waits_for_first_bar_when_no_price():
+    """첫 진입 시각에 가격이 없으면 5일을 건너뛰지 않고, 두 종목 봉이 다 들어온 첫 시각에 진입한다.
+    (실시간: 노드를 켜자마자 타이머가 울리지만 첫 5분봉은 몇 분 뒤에 온다)"""
+    a, b = make_perp("SOXL"), make_perp("SOXS")
+    bt_a, bars_a = make_bars(a, 50.0, +0.01)
+    bt_b, bars_b = make_bars(b, 40.0, -0.01)
+    eng = BacktestEngine(BacktestEngineConfig(logging=LoggerConfig(stdout_level=LogLevel.ERROR)))
+    eng.add_venue(
+        venue=Venue("OKX"), oms_type=OmsType.NETTING, account_type=AccountType.MARGIN,
+        starting_balances=[Money(10_000, USDT)], base_currency=USDT, default_leverage=Decimal(1),
+        fill_model=BestPriceFillModel(),
+        fee_model=MakerTakerFeeModel(maker_rate=Decimal(0), taker_rate=Decimal(0)),
+    )
+    for inst in (a, b):
+        eng.add_instrument(inst)
+    # SOXS 봉은 1시간 늦게 시작 -> 첫 진입 시각(데이터 시작 시각)에는 SOXS 가격이 없음
+    late = START.value + 60 * NS_MIN
+    eng.add_data(bars_a + [x for x in bars_b if x.ts_event >= late])
+    strat = PairShort(PairShortConfig(
+        leg_a=a.id, leg_b=b.id, bar_type_a=bt_a, bar_type_b=bt_b, start_time=START.to_pydatetime(),
+    ))
+    eng.add_strategy(strat)
+    eng.run()
+    try:
+        first_b_close = pd.Timestamp(late + 5 * NS_MIN, tz="UTC")   # 늦게 시작한 SOXS 첫 봉이 끝난 시각
+        times = [pd.Timestamp(r["ts"], tz="UTC") for r in strat.rebalances]
+        assert times[0] == first_b_close                            # 5일 뒤가 아니라 첫 봉에서 진입
+        assert times[1] == START + timedelta(days=5)                # 그 뒤 일정은 원래 5일 주기 그대로
+        assert strat.rebalances[0]["equity"] == pytest.approx(10_000)
+        assert strat.pending_rebalance is False
+    finally:
+        eng.dispose()
+
+
+def test_start_time_none_enters_at_start():
+    """start_time=None (실시간 '실행 즉시 진입'): 전략이 시작된 뒤 첫 봉에서 진입하고, 그 시각부터 5일 주기."""
+    a, b = make_perp("SOXL"), make_perp("SOXS")
+    bt_a, bars_a = make_bars(a, 50.0, +0.01)
+    bt_b, bars_b = make_bars(b, 40.0, -0.01)
+    eng = BacktestEngine(BacktestEngineConfig(logging=LoggerConfig(stdout_level=LogLevel.ERROR)))
+    eng.add_venue(
+        venue=Venue("OKX"), oms_type=OmsType.NETTING, account_type=AccountType.MARGIN,
+        starting_balances=[Money(10_000, USDT)], base_currency=USDT, default_leverage=Decimal(1),
+        fill_model=BestPriceFillModel(),
+        fee_model=MakerTakerFeeModel(maker_rate=Decimal(0), taker_rate=Decimal(0)),
+    )
+    for inst in (a, b):
+        eng.add_instrument(inst)
+    eng.add_data(bars_a + bars_b)
+    strat = PairShort(PairShortConfig(leg_a=a.id, leg_b=b.id, bar_type_a=bt_a, bar_type_b=bt_b, start_time=None))
+    eng.add_strategy(strat)
+    eng.run()
+    try:
+        first = pd.Timestamp(strat.first_entry_time)
+        times = [pd.Timestamp(r["ts"], tz="UTC") for r in strat.rebalances]
+        first_bar_close = pd.Timestamp(bars_a[0].ts_init, tz="UTC")
+        assert first <= first_bar_close                             # 시작 시각 = 데이터가 들어오기 시작한 때
+        assert times[0] == first_bar_close                          # 두 종목 첫 봉이 끝난 시각에 첫 진입
+        assert times[1] == first + timedelta(days=5)                # 그 뒤는 시작 시각 + 5일
+    finally:
+        eng.dispose()
+
+
 def test_no_funding_before_entry(run):
     """00:30 진입이라 그 전 00:00 펀딩은 받지 않는다 (진입 직후 잔고 = 시작 자본 그대로, 수수료 0)."""
     _, _, acct, _ = run

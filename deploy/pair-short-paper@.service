@@ -1,0 +1,29 @@
+# 페어 숏 페이퍼 트레이딩 (페어 하나 = 서비스 하나). %i = 페어 이름 (SOXL, TQQQ, SKUU)
+#
+#   sudo systemctl enable --now pair-short-paper@SOXL     # 시작 + 재부팅 후 자동 시작
+#   systemctl status pair-short-paper@SOXL                # 상태
+#   journalctl -u pair-short-paper@SOXL -f                # 실시간 로그
+#   sudo systemctl stop pair-short-paper@SOXL             # 멈춤 (자동 재시작 안 함)
+#
+# 프로그램이 죽으면 60초 뒤 다시 켠다. Sandbox 는 재시작하면 포지션이 사라지므로
+# 다시 켜질 때마다 results/ 아래 새 폴더에서 처음부터 시작한다 (이전 폴더는 그대로 남음).
+
+[Unit]
+Description=Pair short paper trading %i (OKX live data + Nautilus sandbox)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/personal-project
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/ubuntu/.local/bin/uv run --frozen python live/paper_pair_short_okx.py --pair %i
+Restart=always
+RestartSec=60
+# Ctrl+C 와 같은 신호로 멈춰서 Nautilus 가 정상 종료(on_stop)를 하게 한다
+KillSignal=SIGINT
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

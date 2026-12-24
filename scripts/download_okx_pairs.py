@@ -8,14 +8,12 @@
 - 펀딩비: OKX 공개 REST `funding-rate-history` (최근 약 3개월만 제공)
   -> FundingRateUpdate(rate=realizedRate, next_funding_ns=fundingTime)
      엔진은 next_funding_ns 시각에 펀딩비를 계좌에 정산한다 (Step 2 실험으로 확인).
-- 원본 펀딩비는 data/raw/okx_funding/<symbol>.csv 에도 남긴다 (확인용).
+- 원본 펀딩비는 data/raw/okx_funding/<symbol>.csv 에 누적 저장한다 (archive_okx_funding.py 와 같은 파일).
+  OKX 는 약 3개월치만 주므로 덮어쓰지 않고 합친다. catalog 에는 합친 이력 전체를 넣는다.
 """
 
 import asyncio
 import inspect
-import json
-import time
-import urllib.request
 from decimal import Decimal
 
 import pandas as pd
@@ -24,54 +22,24 @@ from nautilus_trader.adapters import okx
 from nautilus_trader.model import BarType, FundingRateUpdate
 from nautilus_trader.persistence import ParquetDataCatalog
 
-from quant.data import CATALOG_DIR, RAW_DIR
+from archive_okx_funding import FUNDING_DIR, fetch_funding, merge_funding_archive   # 같은 scripts/ 폴더
+from quant.data import CATALOG_DIR
 
 SYMBOLS = ["SOXL", "SOXS", "TQQQ", "SQQQ", "SKUU", "SKDD"]
 START = "2026-09-15"  # 첫 진입(2026-09-16 00:00 UTC) 하루 전부터
 NS_MIN = 60 * 1_000_000_000
 BAR_MIN = 5  # 봉 길이(분)
-FUNDING_DIR = RAW_DIR / "okx_funding"
 
 
 async def _await(x):
     return await x if inspect.isawaitable(x) else x
 
 
-def _get(url: str) -> list:
-    for attempt in range(5):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            body = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
-            if body.get("code") == "0":
-                return body["data"]
-        except Exception:
-            pass
-        time.sleep(1 + attempt)
-    raise RuntimeError(f"OKX request failed: {url}")
-
-
-def fetch_funding(inst: str) -> pd.DataFrame:
-    """OKX 공개 API 를 거슬러 올라가며 펀딩비 이력 전체를 받는다."""
-    rows, after = [], ""
-    while True:
-        url = f"https://www.okx.com/api/v5/public/funding-rate-history?instId={inst}&limit=100"
-        if after:
-            url += f"&after={after}"
-        data = _get(url)
-        if not data:
-            break
-        rows += data
-        after = data[-1]["fundingTime"]
-        time.sleep(0.15)
-    df = pd.DataFrame(rows)
-    df["fundingTime"] = df["fundingTime"].astype("int64")
-    return df.sort_values("fundingTime").drop_duplicates("fundingTime").reset_index(drop=True)
-
-
 def to_funding_updates(df: pd.DataFrame, instrument_id) -> list[FundingRateUpdate]:
     out = []
     for r in df.itertuples(index=False):
-        rate = r.realizedRate if r.realizedRate not in ("", None) else r.fundingRate
+        realized = r.realizedRate
+        rate = realized if not pd.isna(realized) and realized != "" else r.fundingRate   # CSV 에서 읽으면 빈 값 = NaN
         settle = int(r.fundingTime) * 1_000_000  # OKX 는 밀리초(ms), Nautilus 는 나노초(ns)
         published = settle - NS_MIN  # 정산 1분 전에 '확정 펀딩비'가 알려진 것으로 둔다
         out.append(FundingRateUpdate(instrument_id, Decimal(rate), published, published, next_funding_ns=settle))
@@ -102,7 +70,7 @@ async def main() -> None:
         bars = [b for b in bars if t0.value <= b.ts_event and b.ts_init <= t1.value]  # 기간 밖 / 미완성 봉 제외
         catalog.write_bars(bars)
 
-        fdf = fetch_funding(f"{sym}-USDT-SWAP")
+        fdf, _ = merge_funding_archive(sym, fetch_funding(f"{sym}-USDT-SWAP"))   # 기존 이력 + 새 이력
         fdf.to_csv(FUNDING_DIR / f"{sym}.csv", index=False)
         funding = to_funding_updates(fdf, inst.id)
         catalog.write_funding_rate_updates(funding)

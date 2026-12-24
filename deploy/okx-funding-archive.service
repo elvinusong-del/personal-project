@@ -1,0 +1,15 @@
+# OKX 펀딩비 이력 누적 저장 (scripts/archive_okx_funding.py). okx-funding-archive.timer 가 하루 한 번 실행한다.
+#
+#   sudo systemctl start okx-funding-archive        # 지금 한 번 실행
+#   journalctl -u okx-funding-archive               # 실행 기록
+
+[Unit]
+Description=Archive OKX funding rate history (pair short)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/personal-project
+ExecStart=/home/ubuntu/.local/bin/uv run --frozen python scripts/archive_okx_funding.py

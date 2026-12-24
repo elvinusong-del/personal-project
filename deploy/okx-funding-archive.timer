@@ -1,0 +1,15 @@
+# 하루 한 번 펀딩비 이력을 받는다. 08:00 UTC 정산 30분 뒤.
+# OKX 는 약 3개월치만 주므로 하루 한 번이면 빠지는 기록이 없다.
+# Persistent=true: 서버가 꺼져 있어 놓친 실행은 켜진 직후 한 번 실행한다.
+#
+#   systemctl list-timers okx-funding-archive.timer   # 다음 실행 시각
+
+[Unit]
+Description=Daily OKX funding rate archive
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
