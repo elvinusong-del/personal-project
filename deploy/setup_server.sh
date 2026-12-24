@@ -5,8 +5,9 @@
 #   git clone https://github.com/elvinusong-del/personal-project.git ~/personal-project
 #   bash ~/personal-project/deploy/setup_server.sh
 #
-# 코드를 업데이트한 뒤 다시 실행해도 된다 (git pull -> 설치 -> 서비스 재시작).
-# 주의: 서비스를 재시작하면 Sandbox 포지션이 사라져 페이퍼 트레이딩이 새 폴더에서 처음부터 다시 시작한다.
+# 코드를 업데이트한 뒤 다시 실행해도 된다 (git pull -> 설치 -> 대시보드 재시작).
+# 이미 돌고 있는 페이퍼 트레이딩 서비스는 재시작하지 않는다 (재시작하면 Sandbox 포지션이 사라져 처음부터 다시 시작).
+# 페이퍼 트레이딩에 새 코드를 반영하려면 직접: sudo systemctl restart pair-short-paper@SOXL (TQQQ, SKUU)
 
 set -euo pipefail
 
@@ -40,18 +41,32 @@ echo "== 5. 펀딩비 이력 받기 (처음 한 번)"
 uv run --frozen python scripts/archive_okx_funding.py
 
 echo "== 6. systemd 서비스 등록과 시작"
-sudo cp deploy/pair-short-paper@.service deploy/okx-funding-archive.service deploy/okx-funding-archive.timer /etc/systemd/system/
+sudo cp deploy/pair-short-paper@.service deploy/okx-funding-archive.service deploy/okx-funding-archive.timer \
+        deploy/pair-short-dashboard.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now okx-funding-archive.timer
 for p in $PAIRS; do
-    sudo systemctl enable "pair-short-paper@$p"
-    sudo systemctl restart "pair-short-paper@$p"
+    # --now: 멈춰 있으면 시작, 이미 돌고 있으면 그대로 둔다 (포지션 유지)
+    sudo systemctl enable --now "pair-short-paper@$p"
 done
+
+echo "== 7. 대시보드 (http://서버IP:8080)"
+ENV_FILE=/etc/pair-short-dashboard.env
+if ! sudo test -f "$ENV_FILE"; then
+    PW="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
+    printf 'DASHBOARD_USER=admin\nDASHBOARD_PASSWORD=%s\n' "$PW" | sudo tee "$ENV_FILE" >/dev/null
+    sudo chmod 600 "$ENV_FILE"
+    echo "대시보드 비밀번호를 새로 만들었다 -> 아이디 admin / 비밀번호 $PW"
+    echo "(다시 보기: sudo cat $ENV_FILE)"
+fi
+sudo systemctl enable pair-short-dashboard
+sudo systemctl restart pair-short-dashboard
 
 echo "== 완료"
 systemctl --no-pager list-timers okx-funding-archive.timer
-for p in $PAIRS; do
-    systemctl --no-pager --lines=0 status "pair-short-paper@$p" | head -3
+for s in pair-short-paper@SOXL pair-short-paper@TQQQ pair-short-paper@SKUU pair-short-dashboard; do
+    systemctl --no-pager --lines=0 status "$s" | head -3
 done
 echo "로그 보기: journalctl -u pair-short-paper@SOXL -f"
 echo "결과 폴더: $APP_DIR/results/"
+echo "대시보드: 오라클 Security List 와 서버 방화벽에서 TCP 8080 을 연 뒤 http://서버IP:8080"
