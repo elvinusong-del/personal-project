@@ -40,7 +40,16 @@ uv run --frozen pytest tests -q
 echo "== 5. 펀딩비 이력 받기 (처음 한 번)"
 uv run --frozen python scripts/archive_okx_funding.py
 
-echo "== 6. systemd 서비스 등록과 시작"
+echo "== 6. 자동 업데이트가 페이퍼 서비스를 재시작하지 않게 설정 (needrestart)"
+# 2026-12-25: libc6 보안 업데이트 뒤 needrestart 가 서비스를 재시작해 Sandbox 포지션이 초기화됐다.
+# 보안 업데이트 설치는 그대로 자동이다.
+if [ -d /etc/needrestart/conf.d ]; then
+    echo '$nrconf{override_rc}{qr(^pair-short-paper@.+\.service$)} = 0;' \
+        | sudo tee /etc/needrestart/conf.d/90-pair-short.conf >/dev/null
+    sudo perl -c /etc/needrestart/conf.d/90-pair-short.conf
+fi
+
+echo "== 7. systemd 서비스 등록과 시작"
 sudo cp deploy/pair-short-paper@.service deploy/okx-funding-archive.service deploy/okx-funding-archive.timer \
         deploy/pair-short-dashboard.service /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -50,7 +59,7 @@ for p in $PAIRS; do
     sudo systemctl enable --now "pair-short-paper@$p"
 done
 
-echo "== 7. 대시보드 (http://서버IP:8080)"
+echo "== 8. 대시보드 (http://서버IP:8080)"
 ENV_FILE=/etc/pair-short-dashboard.env
 if ! sudo test -f "$ENV_FILE"; then
     PW="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
